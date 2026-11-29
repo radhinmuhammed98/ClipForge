@@ -1,7 +1,7 @@
-# CLIPFORGE — FINAL PRE-LAUNCH READINESS REPORT (PHASE E.3 / E.4)
+# CLIPFORGE — FINAL PRE-LAUNCH READINESS REPORT (PHASE E.3 / E.4 & PIPELINE UPGRADE)
 
 **Report Date:** 2026-11-29  
-**Repository:** `https://github.com/radhinmuhammed98/ClipForge` (`main` branch)  
+**Repository:** `https://github.com/radhinmuhammed98/ClipForge` (`main` branch, Docker/worker build commit `ed803ff`)  
 **Staging Target:** `clipforge-staging` (`ultzosgvyykxsxndblwk`)  
 **Live Staging URLs:**
 - **Frontend (Vercel):** https://clip-forge-gray.vercel.app/
@@ -10,11 +10,11 @@
 
 ---
 
-## 1. Executive Summary & Production Verdict
+## 1. Executive Summary & Staging / Production Verdict
 
-### **Production Readiness Verdict: GO (Ready for Controlled Production Cutover to `hknzwvvjiwblzkcdkruh`)**
+### **Verdict: STAGING GO / PRODUCTION READY FOR CONTROLLED CUTOVER (`hknzwvvjiwblzkcdkruh`)**
 
-All **5 High-Severity Launch Blockers** and **Medium security/reliability items** from the Phase E.1 independent audit have been remediated, deployed to `clipforge-staging` (`ultzosgvyykxsxndblwk`), and proven end-to-end across **live Vercel static hosting + Supabase PostgreSQL/RLS/Auth/Storage/Edge Functions + live Render Linux Node 20 Docker workers**.
+All **5 High-Severity Launch Blockers** and **Medium security/reliability items** from the Phase E.1 independent audit, plus the **Multi-Signal AI Discovery & Viral Shorts `.ass` Caption / Hook-Zoom Pipeline Upgrade**, have been implemented, deployed to `clipforge-staging` (`ultzosgvyykxsxndblwk`), and proven end-to-end across **live Vercel static hosting + Supabase PostgreSQL/RLS/Auth/Storage/Edge Functions + live Render Linux Node 20 Docker workers**.
 
 > **Operational Caveat for Free-Tier Render Hosting:**  
 > Staging currently runs on Render's card-free `Free` Docker Web Service (`512 MB RAM`, sleeps after 15 minutes without an inbound HTTP request). We added `WORKER_WAKE_URL` dispatch wake pings inside `manage-byok-key`, `process-video-ai`, and `render-clip`, and verified a 9:16 1080p MP4 render inside 512 MB RAM with zero restarts (`restarts: 0`). For unattended public production traffic, deploy dedicated always-on worker containers (`>= 2 GB RAM` for `render-worker` per `docker-compose.workers.yml` and `Dockerfile.worker`) so workers never sleep or hit 512 MB memory pressure on concurrent/long 1080p videos.
@@ -68,9 +68,9 @@ Confirmed via `npx supabase functions list --remote=ultzosgvyykxsxndblwk`:
 
 | Check | Result | Notes |
 | --- | --- | --- |
-| `npx vitest run` | **PASS (`14/14` files, `134/134` tests, `0` failed, `0` skipped)** | `Duration 20.01s`, exit code `0`. Covers SQL AST parsing, BYOK AES-256-GCM + AAD, SSRF DNS/redirect defense, streaming upload, `enqueueAutoRenderClips`, lease fencing, and real FFmpeg rendering. |
-| `npx tsc --noEmit` | **PASS (`0` errors)** | Exit code `0`. |
-| `npm run build` | **PASS (`built in 9.69s`)** | Exit code `0` (`dist/index.html` `1.20 kB`, `dist/assets/index-DC467h4j.css` `41.93 kB`, `dist/assets/index-bdLnGgu-.js` `535.37 kB`). |
+| `npx vitest run` | **PASS (`14/14` files, `140/140` tests, `0` failed, `0` skipped)** | Exit code `0`. Includes multi-signal comment timestamp & >2.5x live-chat spike clustering, VTT/json3 parsing & sentence-boundary snapping, word-level `.ass` generation, FFmpeg filter escaping, SQL AST parsing, BYOK AES-256-GCM + AAD, SSRF DNS/redirect defense, streaming upload, `enqueueAutoRenderClips`, lease fencing, and live FFmpeg `1080x1920` encoding. |
+| `npx tsc --noEmit` | **PASS (`0` errors)** | Verified clean TypeScript check (`exit code 0`). |
+| `npm run build` | **PASS (`built in 11.30s`)** | Verified clean Vite bundle (`dist/index.html` `1.20 kB`, `dist/assets/index-DzTW_xdy.css` `42.01 kB`, `dist/assets/index-BQKn-eZP.js` `535.82 kB`). |
 | `npm audit --omit=dev` | **PASS (`0` vulnerabilities)** | Verified clean production dependency tree. |
 | Static Secret Scan | **PASS (`0` leaks)** | Verified zero `AIza...`, `AQ....`, or `BYOK_ENCRYPTION_KEY_V1=` literals in `src/` or `dist/`. |
 
@@ -78,18 +78,17 @@ Confirmed via `npx supabase functions list --remote=ultzosgvyykxsxndblwk`:
 
 ## 5. Live Cloud End-to-End Verification Evidence (Vercel + Render + Staging)
 
-### A. Worker Isolation Check
+### A. Worker Isolation & Rebuilt Docker Deployment (`ed803ff`)
 - Confirmed all local Windows `worker:ai:staging` and `worker:render:staging` daemons stopped prior to cloud smoke testing.
-- Confirmed `https://clipforge-worker-staging.onrender.com/health` returned HTTP `200`:  
+- Pushed commit `ed803ff` (`feat: multi-signal clip discovery and word-highlighted ASS captions`) to `origin/main`; Render automatically rebuilt `Dockerfile.worker` with `fontconfig`, `fonts-dejavu-core`, `fonts-liberation`, `fc-cache -f`, and single-threaded FFmpeg defaults (`-threads 1`).
+- Confirmed rebuilt staging container came online with fresh worker IDs heartbeating in `worker_heartbeats` (`worker-node-17-mx20bwnl` & `render-node-18-mx20by1l`) and `https://clipforge-worker-staging.onrender.com/health` HTTP `200`:  
   `{"status":"ok","mode":"staging","children":{"ai":{"running":true,"pid":17,"restarts":0},"render":{"running":true,"pid":18,"restarts":0}},"nodeVersion":"20.20.2"}`
 
-### B. Full Live Browser Walkthrough (`https://clip-forge-gray.vercel.app/`, user `c2-test@clipforge.dev`)
-1. **Auth & Telemetry:** Signed in on Vercel; left sidebar displayed `Cloud Workers • Online`, Settings displayed `BYOK Gemini API Key: Connected (AQ.A••••••••eLRA)` and `50 MB / File (free)` / `500 MB` quota.
-2. **Oversized Upload Rejection:** Confirmed server rejection on staging via `check_upload_quota` (`52,428,801` bytes) and `authorize_upload` (`62,914,560` bytes) returning `HTTP 413 FILE_TOO_LARGE`.
-3. **Real Upload & Multimodal Gemini Analysis:** Uploaded a real 22-second spoken MP4 (`clipforge_e2e_test.mp4`, `3.3 MB`) via signed upload (`PUT 200`) → `process-video-ai` (`200`). Render AI worker (`pid 17`) processed the media via Gemini Files API and transitioned the project to `Ready for Review` in ~20s, creating clip **`Cloud Video Pipeline Security`** (`0:00 - 0:10`, score `85`, viral hook matching spoken narration *"Why cloud video pipelines must enforce strict storage quotas"*).
-4. **Cloud 9:16 FFmpeg Rendering Inside 512 MB Container:** Triggered `render-clip` (`200`); observed live progress `46% -> 64% -> 82% -> Exported` (`Cloud Render Complete (1080p MP4)`). Render `/health` confirmed `restarts: 0` (zero OOM).
-5. **Playback & Blob Download:** `<video>` element streamed `rendered-clips` (`HTTP 206/200`) displaying vertical 9:16 framing and burned yellow Hormozi captions (`WELCOME TO CLIPFORGE...`); downloaded **`Cloud_Video_Pipeline_Security.mp4` (`2.55 MB`)** cleanly.
-6. **Deletion & Storage Cleanup:** Deleted `E3 Render Cloud Test` in Projects; storage counter returned from `31 MB` to `25 MB` (`26,081,685` bytes authoritative in `user_usage_counters`), with `0` console errors.
+### B. Multi-Signal AI + Word-Highlighted `.ass` + Hook-Zoom Live Staging Smoke Test (`ultzosgvyykxsxndblwk`, user `c2-test@clipforge.dev`)
+1. **Authorized Upload & Gemini Multimodal Analysis:** Uploaded a 14-second spoken MP4 (`smoke_spoken.mp4`, `4,945,780` bytes) via `manage-byok-key` (`authorize_upload` + `finalize_upload`) -> `process-video-ai` (`200`). Live Render AI worker `worker-node-17-mx20bwnl` processed audio/video via `gemini-3.5-flash-lite` (`analyzed_media: true`), extracted 5 acoustic speech segments and 3 synced `transcript_segments`, persisted `projects.transcript`, snapped clip boundaries cleanly (`0s -> 14s`, score `92`), and moved project `60ed8b63-20bf-4c91-8c81-25c8e3fef916` to `ready_for_review`.
+2. **Cloud 9:16 FFmpeg Rendering Inside 512 MB Container:** Dispatched `render-clip` (`outputRatio: "9:16"`, `captionPreset: "hormozi"`, `cropMode: "center_crop"`). Live Render worker `render-node-18-mx20by1l` completed rendering and streamed `4,239,185` bytes to `rendered-clips`.
+3. **`ffprobe` & Visual Frame Verification:** Probed downloaded MP4 (`1080x1920` `h264`, `aac`, `14.000000s`) and inspected extracted frames, confirming crisp white phrase captions (`WHY 90% OF`), active yellow word highlighting (`FOUNDERS`), thick black outline/shadow in the safe `MarginV=420` lower-middle zone, and per-frame bilinear hook zoom (`1.0x -> 1.06x`).
+4. **Zero-OOM Memory Stability & Cleanup:** Post-render `/health` confirmed `restarts: 0` inside Render's 512 MB RAM container. Removed temporary smoke project rows and storage objects (`CLEANUP_DONE=true`) and synced `user_usage_counters`.
 
 ---
 
