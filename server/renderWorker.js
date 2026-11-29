@@ -709,8 +709,17 @@ export async function processRenderJob(job) {
         ytdlpProc.on('close', (code) => {
           clearTimeout(timer);
           abortController.signal.removeEventListener('abort', onAbort);
-          if (code === 0) resolve();
-          else reject(new Error(`yt-dlp exited ${code}: ${errLog.slice(-300)}`));
+          if (code === 0) {
+            resolve();
+          } else if (/confirm you're not a bot|use --cookies/i.test(errLog)) {
+            reject(
+              new Error(
+                'YouTube blocked this cloud server IP from downloading video frames for FFmpeg rendering. Upload the MP4 video file directly in New Project for guaranteed MP4 export.'
+              )
+            );
+          } else {
+            reject(new Error(`yt-dlp exited ${code}: ${errLog.slice(-300)}`));
+          }
         });
       });
 

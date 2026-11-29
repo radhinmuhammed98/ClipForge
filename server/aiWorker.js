@@ -424,83 +424,66 @@ async function processJob(job) {
       const { canonicalUrl } = await resolveAndAssertSafePublicUrl(project.source_url, {
         requireAllowlistedVideoHost: true,
       });
-      let localTempAudioPath = null;
+      const ytIdMatch = canonicalUrl.match(/[?&]v=([\w-]{11})/);
+      const ytId = ytIdMatch ? ytIdMatch[1] : null;
+      let realThumb = ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : project.thumbnail_url;
+      let realDuration = project.source_duration_seconds;
+      let ytDurationKnown = false;
+
+      // 1. Fetch public title & thumbnail via official YouTube oEmbed (unblocked on cloud IPs)
       try {
-        console.log(`[ClipForge Worker] [${workerNodeId}] Fetching YouTube metadata via yt-dlp...`);
+        const oembedRes = await fetch(
+          `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`,
+          { signal: AbortSignal.timeout(8000) }
+        );
+        if (oembedRes.ok) {
+          const oe = await oembedRes.json();
+          if (oe?.title) ytMetaTitle = String(oe.title);
+          if (oe?.thumbnail_url) realThumb = String(oe.thumbnail_url);
+        }
+      } catch {
+        // non-fatal oEmbed lookup
+      }
+
+      // 2. Opportunistically probe exact duration via yt-dlp when host IP is not bot-gated
+      try {
         const metaRaw = await runProcessCapture(
           'yt-dlp',
           ['--dump-single-json', '--no-playlist', canonicalUrl],
-          { timeoutMs: 25000, signal: abortController.signal }
+          { timeoutMs: 15000, signal: abortController.signal }
         );
         const meta = JSON.parse(metaRaw);
-        ytMetaTitle = meta.title || null;
-        const realDuration = Number(meta.duration) > 0 ? Math.round(Number(meta.duration)) : project.source_duration_seconds;
-        const realThumb = meta.id ? `https://i.ytimg.com/vi/${meta.id}/hqdefault.jpg` : (meta.thumbnail || project.thumbnail_url);
-
-        project.source_duration_seconds = realDuration;
-        if (realThumb) project.thumbnail_url = realThumb;
-
-        await supabase
-          .from('projects')
-          .update({
-            source_duration_seconds: realDuration,
-            thumbnail_url: realThumb,
-            storage_path: `external-url://${projectId}`,
-          })
-          .eq('id', projectId);
-
-        // Extract up to first 4 minutes of audio for real Gemini listening
-        const sampleEndSec = Math.min(realDuration || 240, 240);
-        const tempAudioBase = path.join(os.tmpdir(), `clipforge_yt_${projectId}_${Date.now()}`);
-        localTempAudioPath = `${tempAudioBase}.mp3`;
-        localTempFilesToClean.push(localTempAudioPath);
-        console.log(`[ClipForge Worker] [${workerNodeId}] Downloading YouTube audio slice (0-${sampleEndSec}s) for Gemini analysis...`);
-
-        await runProcessCapture(
-          'yt-dlp',
-          [
-            '--max-filesize', '50m',
-            '--no-playlist',
-            '--download-sections', `*0-${sampleEndSec}`,
-            '-f', 'ba[ext=m4a]/ba',
-            '-x',
-            '--audio-format', 'mp3',
-            '--audio-quality', '9',
-            '-o', `${tempAudioBase}.%(ext)s`,
-            canonicalUrl,
-          ],
-          { timeoutMs: 120000, signal: abortController.signal }
-        );
-
-        if (!fs.existsSync(localTempAudioPath)) {
-          throw new Error('YouTube audio extraction did not produce an audio file.');
+        if (meta?.title) ytMetaTitle = meta.title;
+        if (Number(meta?.duration) > 0) {
+          realDuration = Math.round(Number(meta.duration));
+          ytDurationKnown = true;
         }
-
-        const uploaded = await uploadFileToGeminiFilesApi({
-          filePath: localTempAudioPath,
-          mimeType: 'audio/mpeg',
-          displayName: `yt_${projectId}.mp3`,
-          geminiApiKey: userGeminiKey,
-          signal: abortController.signal,
-          onFileCreated: (name) => {
-            if (!temporaryFilesToDelete.includes(name)) temporaryFilesToDelete.push(name);
-          },
-        });
-        if (!temporaryFilesToDelete.includes(uploaded.name)) {
-          temporaryFilesToDelete.push(uploaded.name);
-        }
-        uploadedGeminiMedia = { ...uploaded, mode: 'youtube_audio' };
-        console.log(`[ClipForge Worker] [${workerNodeId}] YouTube audio ready in Gemini Files API (${(uploaded.sizeBytes / 1024 / 1024).toFixed(1)} MB).`);
-      } catch (ytErr) {
-        // Honest failure instead of silently saving fabricated no_media clips
-        throw new Error(
-          `YouTube media download failed (${redactSensitiveText(ytErr?.message || 'stream unavailable')}). Upload the MP4 video file directly for guaranteed AI clip discovery.`
-        );
-      } finally {
-        if (localTempAudioPath) {
-          cleanupLocalFiles([localTempAudioPath]);
-        }
+        if (meta?.id) realThumb = `https://i.ytimg.com/vi/${meta.id}/hqdefault.jpg`;
+      } catch (metaErr) {
+        console.log(`[ClipForge Worker] [${workerNodeId}] Skipping yt-dlp YouTube fetch (${redactSensitiveText(metaErr?.message || 'cloud IP gated')}); using native Gemini YouTube video analysis.`);
       }
+
+      project.source_duration_seconds = realDuration;
+      if (realThumb) project.thumbnail_url = realThumb;
+      project.storage_path = `external-url://${projectId}`;
+
+      await supabase
+        .from('projects')
+        .update({
+          ...(ytDurationKnown ? { source_duration_seconds: realDuration } : {}),
+          thumbnail_url: realThumb,
+          storage_path: `external-url://${projectId}`,
+        })
+        .eq('id', projectId);
+
+      // Pass public YouTube URL directly via Gemini native video fileData (no datacenter yt-dlp download needed)
+      uploadedGeminiMedia = {
+        uri: canonicalUrl,
+        mimeType: 'video/*',
+        mode: 'youtube_gemini_native',
+        ytDurationKnown,
+      };
+      console.log(`[ClipForge Worker] [${workerNodeId}] Prepared native Gemini YouTube source (${canonicalUrl}).`);
     } else {
       throw new Error('No verifiable uploaded storage file or supported YouTube HTTPS URL was provided for AI analysis.');
     }
@@ -684,6 +667,20 @@ ${mediaInstruction}`;
     }
 
     const parsed = JSON.parse(candidateText);
+
+    if (
+      uploadedGeminiMedia?.mode === 'youtube_gemini_native' &&
+      !uploadedGeminiMedia?.ytDurationKnown &&
+      Number(parsed?.video_duration) > 0 &&
+      Number(parsed?.video_duration) <= 14400
+    ) {
+      const detectedDuration = Math.round(Number(parsed.video_duration));
+      project.source_duration_seconds = detectedDuration;
+      await supabase
+        .from('projects')
+        .update({ source_duration_seconds: detectedDuration })
+        .eq('id', projectId);
+    }
 
     // Stage 4 (85%): Validate moments & enforce atomic transactional replacement
     if (leaseRevoked || abortController.signal.aborted) {

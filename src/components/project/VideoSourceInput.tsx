@@ -264,6 +264,10 @@ export const VideoSourceInput: React.FC<VideoSourceInputProps> = ({
               ))}
             </div>
           </div>
+
+          <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200/90 leading-relaxed">
+            <strong>Cloud Link Note:</strong> Gemini analyzes public YouTube links natively for AI clip discovery. However, YouTube often blocks cloud worker IPs from downloading raw video frames for FFmpeg MP4 export — use <strong>Upload File (MP4)</strong> for guaranteed end-to-end rendering.
+          </div>
         </div>
       )}
 

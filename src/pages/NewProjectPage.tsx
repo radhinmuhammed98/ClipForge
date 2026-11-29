@@ -43,8 +43,7 @@ export const NewProjectPage: React.FC<NewProjectPageProps> = ({
   const [draft, setDraft] = useState<ProjectDraft>({
     title: '',
     source: {
-      type: 'url',
-      url: '',
+      type: 'upload',
     },
     outputRatio: '9:16',
     workflow: 'review_first',

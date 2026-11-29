@@ -16,6 +16,7 @@ import {
   FORBIDDEN_PRODUCTION_PROJECT_REF,
 } from '../server/workerEnv.js';
 import { streamFileToSignedUploadUrl } from '../server/renderWorker.js';
+import { classifyWorkerError } from '../server/aiMediaPipeline.js';
 import { validateVideoFile } from '../src/services/validation';
 import { ByokService } from '../src/services/byokService';
 
@@ -306,6 +307,8 @@ describe('Phase E.2: Launch-Blocker Remediation Security & Reliability Suite', (
       expect(delAcctSrc).toContain('DELETE_MY_ACCOUNT');
       expect(delAcctSrc).toContain("purgeUserBucket(supabaseAdmin, 'raw-videos', user.id)");
       expect(delAcctSrc).toContain("purgeUserBucket(supabaseAdmin, 'rendered-clips', user.id)");
+
+      expect(classifyWorkerError(new Error("Sign in to confirm you're not a bot. Use --cookies")).retryable).toBe(false);
     });
 
     it('13. enqueues auto_render clips strictly via admit_worker_job_with_quota and sets rendering/completed states', async () => {
