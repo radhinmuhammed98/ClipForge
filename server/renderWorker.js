@@ -450,6 +450,7 @@ export function buildFFmpegArgs({
     '22',
     '-pix_fmt',
     'yuv420p',
+    ...(process.env.FFMPEG_THREADS ? ['-threads', String(process.env.FFMPEG_THREADS)] : []),
     '-c:a',
     'aac',
     '-b:a',
