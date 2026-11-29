@@ -43,7 +43,7 @@ function startChild(target, healthPort) {
         ...process.env,
         NODE_ENV: targetMode,
         WORKER_HEALTH_PORT: String(healthPort),
-        FFMPEG_THREADS: process.env.FFMPEG_THREADS || '2',
+        FFMPEG_THREADS: process.env.FFMPEG_THREADS || '1',
       },
     }
   );

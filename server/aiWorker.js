@@ -56,7 +56,10 @@ import {
   deleteGeminiFile,
   cleanupLocalFiles,
   validateAndCleanClips,
-  runProcessCapture,
+  snapClipsToSentenceBoundaries,
+  formatMultiSignalPromptContext,
+  extractAcousticSpeechSegmentsFFmpeg,
+  fetchYouTubeMultiSignals,
   classifyWorkerError,
 } from './aiMediaPipeline.js';
 
@@ -354,6 +357,15 @@ async function processJob(job) {
 
     let ytMetaTitle = null;
     let uploadedGeminiMedia = null;
+    let extractedSegments = [];
+    let acousticSegments = [];
+    let multiSignalContext = '';
+    const multiSignalSummary = {
+      transcriptSegments: 0,
+      commentHotspots: 0,
+      chatSpikes: 0,
+      acousticSegments: 0,
+    };
 
     const hasUploadedStorageVideo = Boolean(
       project.storage_path && !project.storage_path.startsWith('external-url://')
@@ -418,8 +430,14 @@ async function processJob(job) {
       }
       uploadedGeminiMedia = { ...uploaded, mode: prepared.mode };
 
+      acousticSegments = await extractAcousticSpeechSegmentsFFmpeg(prepared.uploadPath, {
+        signal: abortController.signal,
+        durationSeconds: prepared.durationSeconds,
+      });
+      multiSignalSummary.acousticSegments = acousticSegments.length;
+
       cleanupLocalFiles(prepared.tempFilesToUnlink);
-      console.log(`[ClipForge Worker] [${workerNodeId}] Uploaded media ready in Gemini Files API (mode: ${prepared.mode}).`);
+      console.log(`[ClipForge Worker] [${workerNodeId}] Uploaded media ready in Gemini Files API (mode: ${prepared.mode}, acoustic segments: ${acousticSegments.length}).`);
     } else if (isYouTubeSource) {
       const { canonicalUrl } = await resolveAndAssertSafePublicUrl(project.source_url, {
         requireAllowlistedVideoHost: true,
@@ -445,22 +463,34 @@ async function processJob(job) {
         // non-fatal oEmbed lookup
       }
 
-      // 2. Opportunistically probe exact duration via yt-dlp when host IP is not bot-gated
-      try {
-        const metaRaw = await runProcessCapture(
-          'yt-dlp',
-          ['--dump-single-json', '--no-playlist', canonicalUrl],
-          { timeoutMs: 15000, signal: abortController.signal }
-        );
-        const meta = JSON.parse(metaRaw);
-        if (meta?.title) ytMetaTitle = meta.title;
-        if (Number(meta?.duration) > 0) {
-          realDuration = Math.round(Number(meta.duration));
+      // 2. Opportunistically extract YouTube duration, subtitles (VTT/json3), top comments, & live chat spikes
+      const ytSignals = await fetchYouTubeMultiSignals(canonicalUrl, {
+        signal: abortController.signal,
+        maxComments: 100,
+      });
+      if (ytSignals.ok) {
+        if (ytSignals.title) ytMetaTitle = ytSignals.title;
+        if (Number(ytSignals.durationSeconds) > 0) {
+          realDuration = ytSignals.durationSeconds;
           ytDurationKnown = true;
         }
-        if (meta?.id) realThumb = `https://i.ytimg.com/vi/${meta.id}/hqdefault.jpg`;
-      } catch (metaErr) {
-        console.log(`[ClipForge Worker] [${workerNodeId}] Skipping yt-dlp YouTube fetch (${redactSensitiveText(metaErr?.message || 'cloud IP gated')}); using native Gemini YouTube video analysis.`);
+        if (ytSignals.videoId) realThumb = `https://i.ytimg.com/vi/${ytSignals.videoId}/hqdefault.jpg`;
+        extractedSegments = ytSignals.segments || [];
+        multiSignalSummary.transcriptSegments = extractedSegments.length;
+        multiSignalSummary.commentHotspots = ytSignals.commentHotspots?.length || 0;
+        multiSignalSummary.chatSpikes = ytSignals.chatSpikes?.length || 0;
+        multiSignalContext = formatMultiSignalPromptContext({
+          segments: extractedSegments,
+          commentHotspots: ytSignals.commentHotspots,
+          chatSpikes: ytSignals.chatSpikes,
+        });
+        console.log(
+          `[ClipForge Worker] [${workerNodeId}] YouTube multi-signals: ${extractedSegments.length} transcript sentences, ${multiSignalSummary.commentHotspots} comment hotspots, ${multiSignalSummary.chatSpikes} chat spikes.`
+        );
+      } else {
+        console.log(
+          `[ClipForge Worker] [${workerNodeId}] Skipping yt-dlp YouTube signals (${redactSensitiveText(ytSignals.error || 'cloud IP gated')}); using native Gemini YouTube video analysis.`
+        );
       }
 
       project.source_duration_seconds = realDuration;
@@ -506,16 +536,27 @@ async function processJob(job) {
 Analyze the provided video/audio media and metadata to discover 3 to 6 high-retention ${project.output_ratio || '9:16'} short clips (15 to 65s each) strictly within 0 to ${project.source_duration_seconds || 1200} seconds.
 CRITICAL RULES:
 1. Ground timestamps in the actual spoken content, pacing, or visual events in the attached media — never invent timestamps outside the true duration.
-2. Every clip must start on a compelling hook statement and contain a complete thought without mid-sentence cutoffs.
-3. Ensure clips are non-overlapping.
-4. Virality scores must be calibrated 0-100 based on hook strength and shareability.
-5. Output strictly valid JSON conforming to the schema.`;
+2. Every clip must start on a compelling hook statement and end at a complete sentence boundary without cutting mid-sentence or mid-word.
+3. When Transcript or Audience Engagement Hotspots (comment timestamp clusters or live-chat velocity spikes) are provided, prioritize moments where strong spoken hooks align with those audience engagement spikes.
+4. Populate transcript_segments with clean, tightly synced sentence timestamps ({ start, end, text } in Latin script) covering the spoken dialogue inside your chosen clip windows.
+5. Ensure clips are non-overlapping.
+6. Virality scores must be calibrated 0-100 based on hook strength and shareability.
+7. Output strictly valid JSON conforming to the schema.`;
 
     const mediaInstruction = uploadedGeminiMedia
       ? uploadedGeminiMedia.mimeType.startsWith('video/')
-        ? 'Watch and listen closely to the attached video track and identify top viral moments with exact timestamps matching real spoken hooks, key explanations, or visual highlights (write hook and transcript_excerpt cleanly in Latin script for ASS subtitle rendering).'
-        : 'Listen carefully to the attached audio track and discover top viral moments with exact timestamps matching real spoken hooks/reactions (write hook and transcript_excerpt cleanly in Latin script for ASS subtitle rendering).'
+        ? 'Watch and listen closely to the attached video track and identify top viral moments with exact timestamps matching real spoken hooks, key explanations, or visual highlights (write hook, transcript_excerpt, and transcript_segments cleanly in Latin script for ASS subtitle rendering).'
+        : 'Listen carefully to the attached audio track and discover top viral moments with exact timestamps matching real spoken hooks/reactions (write hook, transcript_excerpt, and transcript_segments cleanly in Latin script for ASS subtitle rendering).'
       : 'Discover top viral moments across the duration.';
+
+    const signalSection = multiSignalContext
+      ? `\n\n${multiSignalContext}`
+      : (acousticSegments.length > 0
+          ? `\n\nAcoustic Speech Segments (snap clip start/end cleanly to spoken boundaries):\n${acousticSegments
+              .slice(0, 40)
+              .map((s) => `[${s.start}s -> ${s.end}s]`)
+              .join(', ')}`
+          : '');
 
     const userPrompt = `Project Title: ${ytMetaTitle || project.title}
 User Label: ${project.title}
@@ -524,7 +565,7 @@ Aspect Ratio: ${project.output_ratio || '9:16'}
 Caption Style: ${project.caption_preset || 'hormozi'}
 Target Length: ${project.target_length || '30_60s'}
 Language: ${project.language || 'English'}
-Media Source Mode: ${uploadedGeminiMedia?.mode || 'no_media'}
+Media Source Mode: ${uploadedGeminiMedia?.mode || 'no_media'}${signalSection}
 
 ${mediaInstruction}`;
 
@@ -545,6 +586,18 @@ ${mediaInstruction}`;
             analysis_version: { type: 'STRING' },
             language: { type: 'STRING' },
             video_duration: { type: 'NUMBER' },
+            transcript_segments: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  start: { type: 'NUMBER' },
+                  end: { type: 'NUMBER' },
+                  text: { type: 'STRING' },
+                },
+                required: ['start', 'end', 'text'],
+              },
+            },
             clips: {
               type: 'ARRAY',
               items: {
@@ -723,7 +776,48 @@ ${mediaInstruction}`;
       .eq('id', job.id)
       .eq('lease_token', leaseToken);
 
-    const validatedClips = validateAndCleanClips(parsed.clips, project.source_duration_seconds);
+    const initialValidatedClips = validateAndCleanClips(parsed.clips, project.source_duration_seconds);
+    if (initialValidatedClips.length === 0) {
+      throw new Error('No valid clips passed duration and boundary validation.');
+    }
+
+    const geminiTranscriptSegments = Array.isArray(parsed.transcript_segments)
+      ? parsed.transcript_segments
+          .filter((s) => s && Number.isFinite(Number(s.start)) && Number.isFinite(Number(s.end)) && Number(s.end) > Number(s.start) && String(s.text || '').trim())
+          .map((s) => ({
+            start: Math.round(Number(s.start) * 1000) / 1000,
+            end: Math.round(Number(s.end) * 1000) / 1000,
+            text: String(s.text).trim(),
+          }))
+      : [];
+
+    const canonicalTranscriptSegments =
+      extractedSegments.length > 0 ? extractedSegments : geminiTranscriptSegments;
+    const boundarySegments =
+      canonicalTranscriptSegments.length > 0 ? canonicalTranscriptSegments : acousticSegments;
+
+    if (canonicalTranscriptSegments.length > 0) {
+      multiSignalSummary.transcriptSegments = canonicalTranscriptSegments.length;
+      await supabase
+        .from('projects')
+        .update({
+          transcript: {
+            language: parsed.language || project.language || 'English',
+            segments: canonicalTranscriptSegments,
+          },
+        })
+        .eq('id', projectId);
+    }
+
+    const snappedClips = snapClipsToSentenceBoundaries(initialValidatedClips, boundarySegments, {
+      maxSnapSeconds: 3.0,
+      minClipDuration:
+        Number.isFinite(Number(project.source_duration_seconds)) && Number(project.source_duration_seconds) < 12
+          ? Math.max(3, Math.floor(Number(project.source_duration_seconds) * 0.5))
+          : 10,
+      videoDuration: project.source_duration_seconds,
+    });
+    const validatedClips = validateAndCleanClips(snappedClips, project.source_duration_seconds);
     if (validatedClips.length === 0) {
       throw new Error('No valid clips passed duration and boundary validation.');
     }
@@ -762,6 +856,7 @@ ${mediaInstruction}`;
       model: usedModel,
       analyzed_media: Boolean(uploadedGeminiMedia),
       media_mode: uploadedGeminiMedia?.mode || 'no_media',
+      multi_signals: multiSignalSummary,
       worker_node: workerNodeId,
       completed_at: new Date().toISOString(),
     };

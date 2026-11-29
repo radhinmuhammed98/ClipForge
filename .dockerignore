@@ -9,3 +9,4 @@ renders/
 *.log
 tests/
 docs/
+.agents/

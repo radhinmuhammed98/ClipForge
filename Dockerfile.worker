@@ -8,9 +8,13 @@ ARG YTDLP_SHA256=e8665ed64d6b9172773e812f891fb707a0cb1ee8d9ef4fc1acb00cabee4c525
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    fontconfig \
+    fonts-dejavu-core \
+    fonts-liberation \
     python3 \
     curl \
     ca-certificates \
+  && fc-cache -f \
   && curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp" -o /usr/local/bin/yt-dlp \
   && echo "${YTDLP_SHA256}  /usr/local/bin/yt-dlp" | sha256sum -c - \
   && chmod a+rx /usr/local/bin/yt-dlp \

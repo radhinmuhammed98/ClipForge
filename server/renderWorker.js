@@ -208,178 +208,257 @@ export function sanitizeAssText(text) {
  * Builds an Advanced SubStation Alpha (.ass) subtitle file.
  * Formats according to selected caption preset with honest timing.
  */
+/**
+ * Escapes a subtitle file path safely for FFmpeg's libavfilter `ass=filename='...'` option.
+ */
+export function escapeFFmpegFilterPath(filePath) {
+  return String(filePath || '')
+    .replace(/\\/g, '/')
+    .replace(/:/g, '\\:')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]')
+    .replace(/,/g, '\\,')
+    .replace(/;/g, '\\;')
+    .replace(/'/g, "\\'");
+}
+
+const CAPTION_PRESET_CONFIGS = {
+  hormozi: {
+    fontName: 'Arial',
+    fontSize: 66,
+    baseColor: '&H00FFFFFF', // Crisp White base phrase
+    highlightColor: '&H0000FFFF', // Yellow active word pop
+    outlineColor: '&H00000000', // Crisp Black outline
+    shadowColor: '&H80000000',
+    bold: -1,
+    outline: 6,
+    shadow: 3,
+    marginV: 420,
+    popScale: 114,
+  },
+  hyper_glow: {
+    fontName: 'Impact',
+    fontSize: 68,
+    baseColor: '&H00FFFFFF',
+    highlightColor: '&H00FFFF00', // Cyan active word pop
+    outlineColor: '&H00330033', // Deep Magenta
+    shadowColor: '&H00FF00FF', // Magenta Glow
+    bold: -1,
+    outline: 6,
+    shadow: 4,
+    marginV: 420,
+    popScale: 116,
+  },
+  minimalist: {
+    fontName: 'Liberation Sans',
+    fontSize: 54,
+    baseColor: '&H00FFFFFF', // Clean White
+    highlightColor: '&H0066E5FF', // Warm Amber highlight
+    outlineColor: '&H00181818', // Crisp Dark outline
+    shadowColor: '&H80000000',
+    bold: 0,
+    outline: 3,
+    shadow: 1,
+    marginV: 380,
+    popScale: 108,
+  },
+  karaoke_pop: {
+    fontName: 'Arial Black',
+    fontSize: 66,
+    baseColor: '&H00FFFFFF',
+    highlightColor: '&H0000FF00', // Neon Lime active word pop
+    outlineColor: '&H00000000',
+    shadowColor: '&H80000000',
+    bold: -1,
+    outline: 6,
+    shadow: 2,
+    marginV: 420,
+    popScale: 115,
+  },
+};
+
+/**
+ * Distributes words across [startSec, endSec] weighted lightly by character length
+ * when per-word timestamps are unavailable.
+ */
+function distributeWordsAcrossWindow(text, startSec, endSec) {
+  const tokens = sanitizeAssText(text).toUpperCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0 || endSec <= startSec) return [];
+
+  const weights = tokens.map((w) => Math.max(2, w.length));
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+  const span = Math.max(0.15, endSec - startSec);
+
+  const timed = [];
+  let cursor = startSec;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const share = (weights[i] / totalWeight) * span;
+    const wordEnd = i === tokens.length - 1 ? endSec : Math.min(endSec, cursor + share);
+    timed.push({
+      word: tokens[i],
+      start: cursor,
+      end: Math.max(cursor + 0.06, wordEnd),
+    });
+    cursor = wordEnd;
+  }
+  return timed;
+}
+
+/**
+ * Emits word-by-word active-highlighted ASS Dialogue events grouped into readable
+ * 3-4 word Shorts phrase chunks so inactive words remain legible while the spoken
+ * word pops in color and scale.
+ */
+function renderWordHighlightChunkEvents(timedWords, { highlightColor, popScale = 114, wordsPerChunk = 4 }) {
+  if (!Array.isArray(timedWords) || timedWords.length === 0) return [];
+
+  const cleanHex = highlightColor.startsWith('&H') ? highlightColor.slice(2) : highlightColor;
+  const bgrHex = cleanHex.length === 8 ? cleanHex.slice(2) : cleanHex;
+  const colorOverride = `\\c&H${bgrHex}&`;
+
+  const lines = [];
+  for (let startIdx = 0; startIdx < timedWords.length; startIdx += wordsPerChunk) {
+    const chunk = timedWords.slice(startIdx, startIdx + wordsPerChunk);
+    for (let activeIdx = 0; activeIdx < chunk.length; activeIdx += 1) {
+      const current = chunk[activeIdx];
+      const nextWord = chunk[activeIdx + 1];
+      const evtStart = Math.max(0, current.start);
+      const evtEnd = nextWord && nextWord.start > evtStart
+        ? Math.max(evtStart + 0.06, Math.min(current.end, nextWord.start))
+        : Math.max(evtStart + 0.08, current.end);
+
+      const renderedTokens = chunk.map((w, idx) => {
+        if (idx !== activeIdx) return w.word;
+        return `{${colorOverride}\\fscx${popScale}\\fscy${popScale}\\t(0,110,\\fscx100\\fscy100)}${w.word}{\\r}`;
+      });
+
+      lines.push(
+        `Dialogue: 0,${formatAssTime(evtStart)},${formatAssTime(evtEnd)},Default,${renderedTokens.join(' ')}`
+      );
+    }
+  }
+  return lines;
+}
+
+/**
+ * Builds an Advanced SubStation Alpha (.ass) subtitle file with true word-by-word
+ * active highlighting, crisp outline/shadow contrast, and Shorts/Reels/TikTok safe margins.
+ */
 export function buildAssSubtitles({
   captionPreset = 'hormozi',
   transcriptExcerpt = '',
   segments = [],
   clipStartTime = 0,
   clipEndTime = 30,
+  wordsPerChunk = 4,
 }) {
   const duration = Math.max(1, clipEndTime - clipStartTime);
-
-  // Preset style configs
-  // PrimaryColour & OutlineColour in &HAABBGGRR format
-  let styleParams = {
-    fontName: 'Arial',
-    fontSize: 58,
-    primaryColor: '&H0000FFFF', // Yellow (BGR: 00, FF, FF)
-    outlineColor: '&H00000000', // Black
-    shadowColor: '&H80000000',
-    bold: -1,
-    outline: 4,
-    shadow: 2,
-    marginV: 360,
-  };
-
-  switch (captionPreset) {
-    case 'hyper_glow':
-      styleParams = {
-        fontName: 'Impact',
-        fontSize: 62,
-        primaryColor: '&H00FFFF00', // Cyan (BGR: FF, FF, 00)
-        outlineColor: '&H00330033', // Deep Magenta
-        shadowColor: '&H00FF00FF', // Bright Magenta Glow
-        bold: -1,
-        outline: 5,
-        shadow: 4,
-        marginV: 360,
-      };
-      break;
-    case 'minimalist':
-      styleParams = {
-        fontName: 'Helvetica',
-        fontSize: 50,
-        primaryColor: '&H00FFFFFF', // Clean White
-        outlineColor: '&H00222222', // Subtle Dark
-        shadowColor: '&H00000000',
-        bold: 0,
-        outline: 2,
-        shadow: 0,
-        marginV: 340,
-      };
-      break;
-    case 'karaoke_pop':
-      styleParams = {
-        fontName: 'Arial Black',
-        fontSize: 60,
-        primaryColor: '&H0000FF00', // Neon Lime (BGR: 00, FF, 00)
-        outlineColor: '&H00000000', // Black
-        shadowColor: '&H00000000',
-        bold: -1,
-        outline: 5,
-        shadow: 2,
-        marginV: 360,
-      };
-      break;
-    case 'hormozi':
-    default:
-      // Hormozi default already set
-      break;
-  }
+  const styleParams = CAPTION_PRESET_CONFIGS[captionPreset] || CAPTION_PRESET_CONFIGS.hormozi;
 
   const assHeader = `[Script Info]
 Title: ClipForge Dynamic Subtitles
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
+WrapStyle: 0
 ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,${styleParams.fontName},${styleParams.fontSize},${styleParams.primaryColor},&H000000FF,${styleParams.outlineColor},${styleParams.shadowColor},${styleParams.bold},0,0,0,100,100,0,0,1,${styleParams.outline},${styleParams.shadow},2,40,40,${styleParams.marginV},1
+Style: Default,${styleParams.fontName},${styleParams.fontSize},${styleParams.baseColor},${styleParams.highlightColor},${styleParams.outlineColor},${styleParams.shadowColor},${styleParams.bold},0,0,0,100,100,0,0,1,${styleParams.outline},${styleParams.shadow},2,60,60,${styleParams.marginV},1
 
 [Events]
 Format: Layer, Start, End, Style, Text
 `;
 
-  const dialogueLines = [];
-
-  // Filter segments that overlap with this clip's time window
   const relevantSegments = Array.isArray(segments)
     ? segments.filter((s) => s && s.start < clipEndTime && s.end > clipStartTime)
     : [];
 
+  let timedWords = [];
+
   if (relevantSegments.length > 0) {
-    // Check if real word-level timing is available
     const hasWordTiming = relevantSegments.some((s) => Array.isArray(s.words) && s.words.length > 0);
 
     if (hasWordTiming) {
-      // Real word-level timing available
       for (const seg of relevantSegments) {
-        if (Array.isArray(seg.words)) {
-          for (const w of seg.words) {
-            if (w.start >= clipStartTime && w.end <= clipEndTime) {
-              const relStart = Math.max(0, w.start - clipStartTime);
-              const relEnd = Math.max(relStart + 0.1, w.end - clipStartTime);
-              const text = sanitizeAssText(w.word).toUpperCase();
-              if (text) {
-                dialogueLines.push(
-                  `Dialogue: 0,${formatAssTime(relStart)},${formatAssTime(relEnd)},Default,${text}`
-                );
-              }
+        if (!Array.isArray(seg.words)) continue;
+        for (const w of seg.words) {
+          if (w && w.end > clipStartTime && w.start < clipEndTime) {
+            const relStart = Math.max(0, w.start - clipStartTime);
+            const relEnd = Math.min(duration, Math.max(relStart + 0.08, w.end - clipStartTime));
+            const cleanWord = sanitizeAssText(w.word).toUpperCase();
+            if (cleanWord) {
+              timedWords.push({ word: cleanWord, start: relStart, end: relEnd });
             }
           }
         }
       }
     } else {
-      // Honest segment-level timing: display each phrase during its natural speech window
       for (const seg of relevantSegments) {
         const segStart = Math.max(0, seg.start - clipStartTime);
         const segEnd = Math.min(duration, seg.end - clipStartTime);
         if (segEnd > segStart) {
-          const text = sanitizeAssText(seg.text).toUpperCase();
-          if (text) {
-            dialogueLines.push(
-              `Dialogue: 0,${formatAssTime(segStart)},${formatAssTime(segEnd)},Default,${text}`
-            );
-          }
+          timedWords.push(...distributeWordsAcrossWindow(seg.text, segStart, segEnd));
         }
       }
     }
   }
 
-  // Fallback if no relevant segments: split transcript excerpt into paced phrases
-  if (dialogueLines.length === 0 && transcriptExcerpt) {
-    const words = sanitizeAssText(transcriptExcerpt).toUpperCase().split(/\s+/).filter(Boolean);
-    if (words.length > 0) {
-      const wordsPerPhrase = 4;
-      const numPhrases = Math.ceil(words.length / wordsPerPhrase);
-      const phraseDuration = duration / numPhrases;
-
-      for (let i = 0; i < numPhrases; i++) {
-        const relStart = i * phraseDuration;
-        const relEnd = Math.min(duration, (i + 1) * phraseDuration);
-        const phraseText = words.slice(i * wordsPerPhrase, (i + 1) * wordsPerPhrase).join(' ');
-        dialogueLines.push(
-          `Dialogue: 0,${formatAssTime(relStart)},${formatAssTime(relEnd)},Default,${phraseText}`
-        );
-      }
-    }
+  if (timedWords.length === 0 && transcriptExcerpt) {
+    timedWords = distributeWordsAcrossWindow(transcriptExcerpt, 0, duration);
   }
+
+  const dialogueLines = renderWordHighlightChunkEvents(timedWords, {
+    highlightColor: styleParams.highlightColor,
+    popScale: styleParams.popScale,
+    wordsPerChunk,
+  });
 
   return assHeader + dialogueLines.join('\n') + '\n';
 }
 
+const OUTPUT_DIMENSIONS = {
+  '9:16': { width: 1080, height: 1920 },
+  '1:1': { width: 1080, height: 1080 },
+  '16:9': { width: 1920, height: 1080 },
+};
+
 /**
- * Builds safe FFmpeg filter graph for trimming, aspect ratio transformation, and caption burning.
+ * Builds a low-RAM per-frame punch-in zoom expression (1.0x -> 1.06x during the opening
+ * 3s hook window) without multi-frame zoompan buffering.
+ */
+function buildHookZoomFilter(width, height, { maxZoom = 1.06, holdUntilSec = 3.0 } = {}) {
+  const delta = Number((maxZoom - 1).toFixed(4));
+  const rampEnd = 0.4;
+  const settleEnd = Number((holdUntilSec + 0.6).toFixed(2));
+  const zoomExpr = `if(lt(t,${rampEnd}),${delta}*(t/${rampEnd}),if(lt(t,${holdUntilSec}),${delta},if(lt(t,${settleEnd}),${delta}*(1-(t-${holdUntilSec})/0.6),0)))`;
+  const wExpr = `trunc(${width}*(1+${zoomExpr})/2)*2`;
+  const hExpr = `trunc(${height}*(1+${zoomExpr})/2)*2`;
+  return `scale=w='${wExpr}':h='${hExpr}':eval=frame:flags=bilinear,crop=${width}:${height}:(iw-${width})/2:(ih-${height})/2,setsar=1`;
+}
+
+/**
+ * Builds safe FFmpeg filter graph for trimming, aspect ratio transformation, hook punch-in zoom,
+ * and escaped ASS caption burning.
  */
 export function buildFFmpegFilterGraph({
   outputRatio = '9:16',
   cropMode = 'center_crop',
   subtitleRelativePath = null,
+  hookZoom = true,
 }) {
+  const dims = OUTPUT_DIMENSIONS[outputRatio] || OUTPUT_DIMENSIONS['9:16'];
   let filterStr = '';
 
   if (outputRatio === '9:16') {
     if (cropMode === 'blur_padding') {
-      // Split into background (blurred, scaled to fill) and foreground (sharp, centered)
       filterStr =
         '[0:v]split=2[bg][fg];' +
         '[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=25:5[bgblur];' +
         '[fg]scale=1080:1920:force_original_aspect_ratio=decrease[fgscaled];' +
         '[bgblur][fgscaled]overlay=(W-w)/2:(H-h)/2';
     } else {
-      // Default: Center crop to exact 9:16 (1080x1920)
       filterStr = 'crop=min(iw\\,ih*9/16):min(ih\\,iw*16/9),scale=1080:1920';
     }
   } else if (outputRatio === '1:1') {
@@ -393,21 +472,21 @@ export function buildFFmpegFilterGraph({
       filterStr = 'crop=min(iw\\,ih):min(iw\\,ih),scale=1080:1080';
     }
   } else if (outputRatio === '16:9') {
-    // 16:9 Landscape (1920x1080)
     filterStr = 'scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2';
   } else {
-    // Default fallback to 9:16 center crop
     filterStr = 'crop=min(iw\\,ih*9/16):min(ih\\,iw*16/9),scale=1080:1920';
   }
 
-  // Append subtitle filter if present
+  if (hookZoom) {
+    filterStr += `,${buildHookZoomFilter(dims.width, dims.height)}`;
+  }
+
   if (subtitleRelativePath) {
-    const sanitizedPath = subtitleRelativePath.replace(/\\/g, '/');
+    const escapedPath = escapeFFmpegFilterPath(subtitleRelativePath);
     if (filterStr.includes(';')) {
-      // If complex filter graph with labels, append as final stage
-      filterStr += `[rendered];[rendered]ass=filename='${sanitizedPath}'`;
+      filterStr += `[rendered];[rendered]ass=filename='${escapedPath}'`;
     } else {
-      filterStr += `,ass=filename='${sanitizedPath}'`;
+      filterStr += `,ass=filename='${escapedPath}'`;
     }
   }
 
@@ -415,7 +494,7 @@ export function buildFFmpegFilterGraph({
 }
 
 /**
- * Builds safe FFmpeg CLI arguments array for child_process.spawn (no shell execution).
+ * Builds memory-bounded FFmpeg argument array for Render 512 MB RAM containers.
  */
 export function buildFFmpegArgs({
   inputPath,
@@ -424,8 +503,9 @@ export function buildFFmpegArgs({
   endTime,
   filterGraph,
 }) {
+  const threads = String(process.env.FFMPEG_THREADS || '1');
   const args = [
-    '-y', // Overwrite output without asking
+    '-y',
     '-ss',
     String(startTime),
     '-to',
@@ -433,6 +513,10 @@ export function buildFFmpegArgs({
     '-accurate_seek',
     '-i',
     inputPath,
+    '-filter_threads',
+    threads,
+    '-filter_complex_threads',
+    threads,
   ];
 
   if (filterGraph.includes(';')) {
@@ -450,7 +534,8 @@ export function buildFFmpegArgs({
     '22',
     '-pix_fmt',
     'yuv420p',
-    ...(process.env.FFMPEG_THREADS ? ['-threads', String(process.env.FFMPEG_THREADS)] : []),
+    '-threads',
+    threads,
     '-c:a',
     'aac',
     '-b:a',
@@ -458,7 +543,7 @@ export function buildFFmpegArgs({
     '-ar',
     '48000',
     '-movflags',
-    '+faststart', // Optimized for immediate web streaming
+    '+faststart',
     outputPath
   );
 
@@ -637,6 +722,8 @@ export async function processRenderJob(job) {
     // Validate timestamps
     let effectiveStartTime = Number(clip.start_time);
     let effectiveEndTime = Number(clip.end_time);
+    let subtitleStartTime = effectiveStartTime;
+    let isPreTrimmedSegment = false;
 
     if (isNaN(effectiveStartTime) || isNaN(effectiveEndTime) || effectiveStartTime < 0 || effectiveEndTime <= effectiveStartTime) {
       throw new Error(`Invalid clip timestamps: start=${effectiveStartTime}, end=${effectiveEndTime}.`);
@@ -728,6 +815,7 @@ export async function processRenderJob(job) {
       }
       console.log(`[ClipForge Render] [${workerNodeId}] YouTube segment downloaded (${(fs.statSync(inputVideoPath).size / 1024 / 1024).toFixed(1)} MB).`);
       // Segment is already trimmed around [effectiveStartTime..effectiveEndTime], reset local render window to [0..clipDuration]
+      isPreTrimmedSegment = true;
       effectiveStartTime = 0;
       effectiveEndTime = clipDuration;
     } else if (project.storage_path.startsWith('external-url://')) {
@@ -789,16 +877,18 @@ export async function processRenderJob(job) {
       p_progress: currentProgress,
     });
 
-    // Stage 3 (35%): Generate ASS subtitles
+    // Stage 3 (35%): Generate ASS subtitles using original source timeline coordinates
     if (leaseRevoked || abortController.signal.aborted) throw new Error('Worker lease revoked before stage 3.');
 
     const transcriptSegments = project.transcript?.segments || [];
+    const assClipStartTime = isPreTrimmedSegment ? subtitleStartTime : effectiveStartTime;
+    const assClipEndTime = assClipStartTime + Math.max(0.5, effectiveEndTime - effectiveStartTime);
     const assContent = buildAssSubtitles({
       captionPreset,
       transcriptExcerpt: clip.transcript_excerpt || clip.hook || clip.summary || '',
       segments: transcriptSegments,
-      clipStartTime: effectiveStartTime,
-      clipEndTime: effectiveEndTime,
+      clipStartTime: assClipStartTime,
+      clipEndTime: assClipEndTime,
     });
 
     fs.writeFileSync(subtitlePath, assContent, 'utf-8');
