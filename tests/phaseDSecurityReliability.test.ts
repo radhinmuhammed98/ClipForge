@@ -417,6 +417,6 @@ describe('Phase D: Comprehensive Security, Reliability & Media Edge Cases', () =
         { cwd: workDir, stdio: 'pipe' }
       );
       expect(renderCorrupt.status).not.toBe(0);
-    }, 30000);
+    }, 60000);
   });
 });

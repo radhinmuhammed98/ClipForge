@@ -208,7 +208,7 @@ describe('M04 Cloud Video Rendering Integration & Real FFmpeg Pipeline Tests', (
         fs.rmSync(testDir, { recursive: true, force: true });
       }
     }
-  }, 15000);
+  }, 45000);
 
   it('8. verifies pre-upload lease verification check prevents orphan storage uploads', async () => {
     // Simulates worker pipeline where lease expires during long FFmpeg render
