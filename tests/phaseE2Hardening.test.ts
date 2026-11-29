@@ -309,6 +309,7 @@ describe('Phase E.2: Launch-Blocker Remediation Security & Reliability Suite', (
       expect(delAcctSrc).toContain("purgeUserBucket(supabaseAdmin, 'rendered-clips', user.id)");
 
       expect(classifyWorkerError(new Error("Sign in to confirm you're not a bot. Use --cookies")).retryable).toBe(false);
+      expect(classifyWorkerError(new Error('YouTube video could not be accessed by Gemini')).retryable).toBe(false);
     });
 
     it('13. enqueues auto_render clips strictly via admit_worker_job_with_quota and sets rendering/completed states', async () => {

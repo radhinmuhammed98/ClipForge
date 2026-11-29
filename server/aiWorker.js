@@ -628,16 +628,46 @@ ${mediaInstruction}`;
           } else {
             const errText = await aiRes.text();
             lastError = new Error(`Gemini API error for model ${modelToTry} (HTTP ${aiRes.status}): ${errText}`);
-            if ((aiRes.status === 400 || aiRes.status === 401 || aiRes.status === 403) && /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(errText)) {
-              await supabase
-                .from('user_ai_credentials')
-                .update({
-                  status: 'invalid',
-                  last_validated_at: new Date().toISOString(),
-                  validation_error: `Google rejected customer Gemini key (HTTP ${aiRes.status}). Update your key in Settings.`,
-                })
-                .eq('user_id', project.user_id);
-              throw new Error(`Invalid Gemini API key: Google rejected your personal key (HTTP ${aiRes.status}). Please replace it in Settings.`);
+            const isExplicitBadKey =
+              aiRes.status === 401 ||
+              /API_KEY_INVALID|API key not valid|API key expired/i.test(errText);
+            const isPermissionDenied =
+              aiRes.status === 403 || /PERMISSION_DENIED/i.test(errText);
+
+            if (isExplicitBadKey || isPermissionDenied) {
+              let keyIsActuallyBad = isExplicitBadKey;
+              if (!keyIsActuallyBad) {
+                // Distinguish a genuinely revoked key from a restricted/live YouTube video (403 PERMISSION_DENIED)
+                try {
+                  const keyProbe = await fetch(`${GEMINI_API_BASE_URL}/models`, {
+                    method: 'GET',
+                    headers: { 'x-goog-api-key': userGeminiKey },
+                    signal: abortController.signal,
+                  });
+                  keyIsActuallyBad =
+                    keyProbe.status === 400 || keyProbe.status === 401 || keyProbe.status === 403;
+                } catch {
+                  keyIsActuallyBad = false;
+                }
+              }
+
+              if (keyIsActuallyBad) {
+                await supabase
+                  .from('user_ai_credentials')
+                  .update({
+                    status: 'invalid',
+                    last_validated_at: new Date().toISOString(),
+                    validation_error: `Google rejected customer Gemini key (HTTP ${aiRes.status}). Update your key in Settings.`,
+                  })
+                  .eq('user_id', project.user_id);
+                throw new Error(`Invalid Gemini API key: Google rejected your personal key (HTTP ${aiRes.status}). Please replace it in Settings.`);
+              }
+
+              if (uploadedGeminiMedia?.mode === 'youtube_gemini_native') {
+                throw new Error(
+                  'YouTube video could not be accessed by Gemini (live streams, private, age-restricted, or creator-restricted videos are blocked). Try a regular public YouTube VOD or upload the MP4 file directly.'
+                );
+              }
             }
             if (aiRes.status === 503 || aiRes.status === 429) {
               // Fail over quickly across models on 503 spikes rather than blocking for 12+ seconds

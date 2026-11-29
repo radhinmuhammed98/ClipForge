@@ -609,6 +609,7 @@ export function classifyWorkerError(err) {
     /unsupported media host/i,
     /SSRF protection/i,
     /YouTube media download failed/i,
+    /YouTube video could not be accessed by Gemini/i,
     /YouTube blocked this cloud server IP/i,
     /confirm you're not a bot/i,
     /use --cookies/i,
