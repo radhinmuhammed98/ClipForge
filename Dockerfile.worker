@@ -1,0 +1,38 @@
+# ==============================================================================
+# ClipForge Production Worker Container (Node.js 20 LTS + FFmpeg + pinned yt-dlp)
+# ==============================================================================
+FROM node:20-bookworm-slim AS runtime
+
+ARG YTDLP_VERSION=2026.11.23
+ARG YTDLP_SHA256=e8665ed64d6b9172773e812f891fb707a0cb1ee8d9ef4fc1acb00cabee4c5256
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    python3 \
+    curl \
+    ca-certificates \
+  && curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp" -o /usr/local/bin/yt-dlp \
+  && echo "${YTDLP_SHA256}  /usr/local/bin/yt-dlp" | sha256sum -c - \
+  && chmod a+rx /usr/local/bin/yt-dlp \
+  && apt-get purge -y curl \
+  && apt-get autoremove -y \
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+
+COPY server/ ./server/
+
+RUN groupadd --system clipforge && useradd --system --gid clipforge --create-home clipforge
+USER clipforge
+
+ENV NODE_ENV=production
+ENV WORKER_HEALTH_PORT=8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
+# Supports pure environment-variable injection OR mounted .env.production
+CMD ["node", "server/runProductionWorker.js", "ai", "--poll"]

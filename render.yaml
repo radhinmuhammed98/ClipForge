@@ -1,0 +1,42 @@
+# ClipForge Background Workers — Render Blueprint
+# Currently configured for STAGING first (clipforge-staging: ultzosgvyykxsxndblwk).
+# Set the secret env vars (sync: false) in the Render Dashboard for each service.
+# For final production cutover, replace runStagingWorker.js with runProductionWorker.js
+# and add CLIPFORGE_ALLOW_PRODUCTION=true alongside your production Supabase credentials.
+
+services:
+  - type: worker
+    name: clipforge-ai-worker-staging
+    runtime: docker
+    dockerfilePath: ./Dockerfile.worker
+    dockerCommand: node server/runStagingWorker.js ai --poll
+    plan: starter
+    envVars:
+      - key: NODE_ENV
+        value: staging
+      - key: WORKER_HEALTH_PORT
+        value: "8080"
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: BYOK_ENCRYPTION_KEY_V1
+        sync: false
+      - key: BYOK_ACTIVE_KEY_VERSION
+        value: "1"
+
+  - type: worker
+    name: clipforge-render-worker-staging
+    runtime: docker
+    dockerfilePath: ./Dockerfile.worker
+    dockerCommand: node server/runStagingWorker.js render --poll
+    plan: standard # Recommended: 2 GB RAM for 1080p FFmpeg encoding
+    envVars:
+      - key: NODE_ENV
+        value: staging
+      - key: WORKER_HEALTH_PORT
+        value: "8080"
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
