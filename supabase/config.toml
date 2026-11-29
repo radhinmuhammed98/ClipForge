@@ -1,0 +1,41 @@
+project_id = "ultzosgvyykxsxndblwk"
+
+[auth]
+additional_redirect_urls = [
+  "https://clip-forge-gray.vercel.app",
+  "https://clip-forge-gray.vercel.app/**",
+  "http://localhost:3000",
+  "http://localhost:3000/**"
+]
+site_url = "https://clip-forge-gray.vercel.app"
+
+[auth.email]
+enable_confirmations = true
+max_frequency = "1m0s"
+otp_length = 8
+
+[auth.sms]
+enable_confirmations = true
+
+[auth.mfa.totp]
+enroll_enabled = true
+verify_enabled = true
+
+[db.pooler]
+default_pool_size = 15
+max_client_conn = 200
+
+[storage.vector]
+enabled = false
+
+[functions.manage-byok-key]
+verify_jwt = true
+
+[functions.process-video-ai]
+verify_jwt = true
+
+[functions.render-clip]
+verify_jwt = true
+
+[functions.delete-account]
+verify_jwt = true

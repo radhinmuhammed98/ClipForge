@@ -9,6 +9,7 @@ import {
   assertAllowedExternalVideoUrl,
   isUserOwnedUploadedPath,
   isValidExternalMarker,
+  wakeCloudWorkersIfConfigured,
 } from '../_shared/urlSecurity.ts';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -246,6 +247,8 @@ serve(async (req) => {
       .from('clips')
       .update({ status: 'rendering' })
       .eq('id', clip.id);
+
+    await wakeCloudWorkersIfConfigured();
 
     return new Response(
       JSON.stringify({

@@ -6,7 +6,7 @@ import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.47.10';
 import { encryptByokKey, decryptByokKey } from '../_shared/cryptoByok.ts';
 import { buildCorsHeaders, handleCorsPreflight, isOriginAllowed } from '../_shared/cors.ts';
-import { isUserOwnedUploadedPath } from '../_shared/urlSecurity.ts';
+import { isUserOwnedUploadedPath, wakeCloudWorkersIfConfigured } from '../_shared/urlSecurity.ts';
 
 const MAX_KEY_VALIDATIONS_PER_MIN = 10;
 const MAX_UPLOAD_AUTHS_PER_MIN = 12;
@@ -357,6 +357,8 @@ serve(async (req) => {
           { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
+
+      await wakeCloudWorkersIfConfigured();
 
       return new Response(
         JSON.stringify({

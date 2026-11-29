@@ -5,7 +5,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.47.10';
 import { buildCorsHeaders, handleCorsPreflight, isOriginAllowed } from '../_shared/cors.ts';
-import { assertAllowedExternalVideoUrl, isUserOwnedUploadedPath } from '../_shared/urlSecurity.ts';
+import { assertAllowedExternalVideoUrl, isUserOwnedUploadedPath, wakeCloudWorkersIfConfigured } from '../_shared/urlSecurity.ts';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -244,6 +244,8 @@ serve(async (req) => {
         ...(canonicalSourceUrl && project.source_type === 'url' ? { source_url: canonicalSourceUrl } : {}),
       })
       .eq('id', projectId);
+
+    await wakeCloudWorkersIfConfigured();
 
     return new Response(
       JSON.stringify({

@@ -75,3 +75,20 @@ export function isUserOwnedUploadedPath(storagePath: string | null | undefined, 
 export function isValidExternalMarker(storagePath: string | null | undefined, projectId: string): boolean {
   return typeof storagePath === 'string' && storagePath.trim() === `external-url://${projectId}`;
 }
+
+/**
+ * Triggers a best-effort HTTPS health wake ping when free-tier cloud workers sleep on idle.
+ * Target URL comes strictly from server-side WORKER_WAKE_URL secret (never user input).
+ */
+export async function wakeCloudWorkersIfConfigured(): Promise<void> {
+  const wakeUrl = (Deno.env.get('WORKER_WAKE_URL') || '').trim();
+  if (!wakeUrl || !wakeUrl.startsWith('https://')) return;
+  try {
+    await fetch(wakeUrl, {
+      method: 'GET',
+      signal: AbortSignal.timeout(2500),
+    });
+  } catch {
+    // non-fatal best-effort wake trigger
+  }
+}
